@@ -23,7 +23,6 @@ html, body { margin: 0; background: var(--bg); color: var(--text); }
 body {
   font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   min-height: 100dvh;
-  overscroll-behavior-y: contain;
 }
 h1, h2, h3 { margin: 0; line-height: 1.2; }
 h2 { font-size: 1.2rem; }
@@ -44,9 +43,11 @@ a { color: var(--accent-2); }
 
 main {
   max-width: 640px; margin: 0 auto;
-  padding: 12px 12px calc(var(--tabs-h) + var(--safe-b) + 24px);
+  padding: 12px 12px calc(var(--tabs-h) + var(--safe-b) + 40px);
 }
-body.timer-on main { padding-bottom: calc(var(--tabs-h) + var(--timer-h) + var(--safe-b) + 24px); }
+body.timer-on main {
+  padding-bottom: calc(var(--tabs-h) + var(--timer-actual-h, var(--timer-h)) + var(--safe-b) + 128px);
+}
 
 .tabs {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;

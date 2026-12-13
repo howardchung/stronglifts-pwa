@@ -191,6 +191,18 @@ function nextPendingSet(w) {
   return '';
 }
 
+function ensureSetUncovered(exIdx, setIdx) {
+  const bar = $('#timer');
+  if (!bar || bar.hidden) return;
+  const btn = view.querySelector(`[data-action="set-tap"][data-ex="${exIdx}"][data-set="${setIdx}"]`);
+  if (!btn) return;
+  const timerTop = bar.getBoundingClientRect().top;
+  const targetBottom = (btn.closest('.exercise') || btn).getBoundingClientRect().bottom;
+  if (targetBottom > timerTop - 12) {
+    window.scrollBy({ top: targetBottom - (timerTop - 16), behavior: 'auto' });
+  }
+}
+
 function tapSet(exIdx, setIdx) {
   const w = currentWorkout();
   if (!w) return;
@@ -207,6 +219,7 @@ function tapSet(exIdx, setIdx) {
     else timer.start(num(data.settings.restSeconds, 90), nextPendingSet(w));
   }
   render();
+  ensureSetUncovered(exIdx, setIdx);
 }
 
 function finishWorkout() {
@@ -618,11 +631,15 @@ function renderStorageIndicator() {
 // ---------- Timer bar ----------
 function renderTimer(rem, dur, label) {
   const bar = $('#timer');
+  const wasHidden = bar.hidden;
   bar.hidden = false;
   document.body.classList.add('timer-on');
   $('#timer-time').textContent = fmt(rem);
   $('#timer-label').textContent = label || 'Rest';
   $('#timer-progress').style.transform = `scaleX(${dur ? rem / dur : 0})`;
+  if (wasHidden) {
+    document.documentElement.style.setProperty('--timer-actual-h', `${bar.offsetHeight}px`);
+  }
 }
 function hideTimer() {
   $('#timer').hidden = true;
