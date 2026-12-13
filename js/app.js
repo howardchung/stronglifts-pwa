@@ -1,4 +1,4 @@
-import { Storage, fsSupported } from './storage.js';
+import { Storage, DEFAULT_GITHUB_REPO, DEFAULT_GITHUB_FILENAME } from './storage.js';
 import { RestTimer, fmt } from './timer.js';
 
 // ============================================================
@@ -70,7 +70,7 @@ const round = (n) => Math.round(n * 100) / 100;
 // ============================================================
 // State
 // ============================================================
-const store = new Storage();
+const store = new Storage({ onStatusChange: updateSyncUi });
 let data = defaultData();
 let tab = 'today';
 let pendingType = null; // user-selected A/B override before starting
@@ -238,19 +238,12 @@ function discardWorkout() {
 // ============================================================
 // Persistence
 // ============================================================
-async function persist() {
+function persist(opts) {
   try {
-    await store.save(data);
-    renderStorageIndicator();
+    store.save(data, opts);
   } catch (err) {
     console.error(err);
-    renderStorageIndicator();
-    showBanner(
-      store.status === 'needs-permission'
-        ? 'Lost access to your data file. Changes are cached locally.'
-        : `Could not save to file: ${err.message}`,
-      store.status === 'needs-permission' ? { label: 'Reconnect', action: 'storage-resave' } : null
-    );
+    showBanner(`Could not save to localStorage: ${err.message}`);
   }
 }
 
@@ -492,15 +485,66 @@ function renderTemplate(type) {
     </section>`;
 }
 
+function formatSyncTime(iso) {
+  try {
+    return new Date(iso).toLocaleString([], {
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+  } catch {
+    return iso;
+  }
+}
+
+function githubStatusHtml() {
+  const repo = store.github.repo || DEFAULT_GITHUB_REPO;
+  const filename = store.github.filename || DEFAULT_GITHUB_FILENAME;
+  if (store.syncing) {
+    const label = store.syncAction === 'restore' ? 'Restoring from GitHub…' : 'Backing up to GitHub…';
+    return `<p class="small muted" id="github-status">${label}</p>`;
+  }
+  if (!store.isGitHubConfigured) {
+    return `<p class="small muted" id="github-status">Enter a GitHub access token to automatically back up state changes.</p>`;
+  }
+  if (store.lastError) {
+    return `<p class="small error" id="github-status">Error: ${esc(store.lastError)}</p>`;
+  }
+  if (store.github.dirty) {
+    const last = store.github.lastSyncAt ? ` · Last synced ${esc(formatSyncTime(store.github.lastSyncAt))}` : '';
+    return `<p class="small muted" id="github-status">Changes pending backup to ${esc(repo)}/${esc(filename)}${last}</p>`;
+  }
+  if (store.github.lastSyncAt) {
+    return `<p class="small ok-text" id="github-status">✓ Synced with ${esc(repo)}/${esc(filename)} · ${esc(formatSyncTime(store.github.lastSyncAt))}</p>`;
+  }
+  return `<p class="small muted" id="github-status">Ready to sync with ${esc(repo)}/${esc(filename)}.</p>`;
+}
+
+function updateSyncUi() {
+  renderStorageIndicator();
+  if (tab !== 'settings') return;
+  const statusEl = $('#github-status');
+  if (statusEl) statusEl.outerHTML = githubStatusHtml();
+  const backupBtn = view.querySelector('[data-action="github-backup"]');
+  const restoreBtn = view.querySelector('[data-action="github-restore"]');
+  const disabled = !store.isGitHubConfigured || store.syncing;
+  if (backupBtn) {
+    backupBtn.disabled = disabled;
+    backupBtn.textContent = store.syncing && store.syncAction === 'backup' ? 'Backing up…' : 'Back up now';
+  }
+  if (restoreBtn) {
+    restoreBtn.disabled = disabled;
+    restoreBtn.textContent =
+      store.syncing && store.syncAction === 'restore' ? 'Restoring…' : 'Restore from GitHub';
+  }
+}
+
 function renderSettings() {
   const s = data.settings;
+  const gh = store.github;
   const notif = 'Notification' in window ? Notification.permission : 'unsupported';
-  const storageDesc =
-    store.mode === 'file'
-      ? `Data file: <b>${esc(store.fileName || 'unknown')}</b>${store.status !== 'ok' ? ' <span class="tag warn">needs permission</span>' : ''}`
-      : store.mode === 'local'
-        ? 'Browser storage (on this device only)'
-        : 'Not configured';
+  const ghDisabled = !store.isGitHubConfigured || store.syncing;
 
   return `
     ${renderTemplate('A')}
@@ -524,30 +568,50 @@ function renderSettings() {
       ${notif === 'default' ? '<button class="btn ghost block" data-action="notif-enable">Enable notifications</button>' : ''}
     </section>
     <section class="card">
-      <h2>Storage</h2>
-      <p class="small">${storageDesc}</p>
-      ${fsSupported
-        ? `<button class="btn ghost block" data-action="storage-new">Save to a new file…</button>
-           <button class="btn ghost block" data-action="storage-open">Open an existing data file…</button>
-           ${store.mode === 'file' && store.status !== 'ok' ? '<button class="btn ghost block" data-action="storage-resave">Reconnect file</button>' : ''}
-           ${store.mode !== 'local' ? '<button class="btn ghost block" data-action="storage-local">Use browser storage instead</button>' : ''}`
-        : '<p class="muted small">This browser cannot access the file system directly. Use Export/Import to back up your data.</p>'}
+      <h2>GitHub Backup</h2>
+      <p class="small muted">State is always stored in browser localStorage and backed up to GitHub when an access token is provided.</p>
+      <label class="field"><span>Repository</span>
+        <input type="text" data-github="repo" placeholder="${DEFAULT_GITHUB_REPO}" value="${esc(gh.repo)}" spellcheck="false" autocomplete="off"></label>
+      <label class="field"><span>Backup filename</span>
+        <input type="text" data-github="filename" placeholder="${DEFAULT_GITHUB_FILENAME}" value="${esc(gh.filename)}" spellcheck="false" autocomplete="off"></label>
+      <label class="field"><span>Access token</span>
+        <input type="password" data-github="token" placeholder="ghp_… or github_pat_…" value="${esc(gh.token)}" spellcheck="false" autocomplete="off"></label>
+      <p class="muted small">Requires Contents read &amp; write permission on the repository. Token is saved only in localStorage on this device.</p>
+      ${githubStatusHtml()}
+      <div class="row gap backup-actions">
+        <button class="btn primary grow" data-action="github-backup" ${ghDisabled ? 'disabled' : ''}>${store.syncing && store.syncAction === 'backup' ? 'Backing up…' : 'Back up now'}</button>
+        <button class="btn ghost grow" data-action="github-restore" ${ghDisabled ? 'disabled' : ''}>${store.syncing && store.syncAction === 'restore' ? 'Restoring…' : 'Restore from GitHub'}</button>
+      </div>
+    </section>
+    <section class="card">
+      <h2>Local Storage</h2>
+      <p class="small muted">Download a JSON copy of your localStorage data or import a JSON file.</p>
       <div class="row gap">
         <button class="btn ghost grow" data-action="export">Export JSON</button>
         <button class="btn ghost grow" data-action="import">Import JSON</button>
       </div>
     </section>
-    <p class="muted small center">Stronglifts 5×5 tracker · data never leaves your device</p>`;
+    <p class="muted small center">Stronglifts 5×5 tracker · stored in localStorage</p>`;
 }
 
 function renderStorageIndicator() {
   const el = $('#storage-indicator');
-  if (store.mode === 'file') {
-    el.textContent = store.status === 'ok' ? `📄 ${store.fileName}` : '⚠️ File disconnected';
-    el.classList.toggle('warn', store.status !== 'ok');
+  if (!el) return;
+  if (store.syncing) {
+    el.textContent = store.syncAction === 'restore' ? '☁️ Restoring…' : '☁️ Syncing…';
+    el.classList.remove('warn');
+  } else if (!store.isGitHubConfigured) {
+    el.textContent = '📱 Local';
+    el.classList.remove('warn');
+  } else if (store.lastError) {
+    el.textContent = '⚠️ Sync failed';
+    el.classList.add('warn');
+  } else if (store.github.dirty) {
+    el.textContent = '☁️ Pending';
+    el.classList.remove('warn');
   } else {
-    el.textContent = store.mode === 'local' ? '📱 Browser' : '⚠️ No storage';
-    el.classList.toggle('warn', !store.mode);
+    el.textContent = '☁️ Synced';
+    el.classList.remove('warn');
   }
 }
 
@@ -748,39 +812,6 @@ function templateModal(type, idx) {
   };
 }
 
-/** First-run / reconnect storage chooser. */
-function storageModal(reason) {
-  const reconnect = reason === 'reconnect';
-  openModal(
-    `<div class="sheet">
-      <h2>${reconnect ? 'Reconnect your data file' : 'Where should your workouts be saved?'}</h2>
-      ${reconnect
-        ? `<p class="small">Allow access to <b>${esc(store.fileName || 'your data file')}</b> to continue.</p>
-           <button class="btn primary block" data-action="storage-reconnect">Allow access</button>
-           <button class="btn ghost block" data-action="storage-open">Choose a different file…</button>`
-        : fsSupported
-          ? `<p class="small">Pick a location on your phone (e.g. Documents or Downloads, or a synced folder) for your workout data file. You can change this later in Settings.</p>
-             <button class="btn primary block" data-action="storage-new">Create new data file…</button>
-             <button class="btn ghost block" data-action="storage-open">Open existing data file…</button>`
-          : `<p class="small">This browser doesn't support saving to the file system (requires Chrome on Android 132+ or desktop Chrome/Edge). Your data will be kept in browser storage — use Export in Settings to back it up.</p>`}
-      <button class="btn ghost block" data-action="storage-local">${fsSupported ? 'Use browser storage instead' : 'Continue'}</button>
-      <p class="error small" id="storage-error" hidden></p>
-    </div>`,
-    { locked: true }
-  );
-}
-
-function storageError(err) {
-  if (err?.name === 'AbortError') return; // user cancelled picker
-  console.error(err);
-  const el = $('#storage-error');
-  const msg = `Couldn't use that file: ${err.message || err}`;
-  if (el && modal.open) {
-    el.textContent = msg;
-    el.hidden = false;
-  } else showBanner(msg);
-}
-
 // ============================================================
 // Actions
 // ============================================================
@@ -832,55 +863,46 @@ const actions = {
   'timer-add': () => timer.add(30),
   'timer-skip': () => timer.stop(),
 
-  // ---- storage ----
-  'storage-new': async () => {
+  // ---- GitHub backup / restore ----
+  'github-backup': async () => {
     try {
-      await store.createFile();
-      await store.save(data); // write current data into the new file
-      closeModal();
-      hideBanner();
-      toast(`Saving to ${store.fileName}`);
-      render();
-    } catch (err) { storageError(err); }
+      store.save(data, { sync: false });
+      const res = await store.backup({
+        confirmOverwrite: ({ remoteWorkouts, fullName, filename }) =>
+          confirm(
+            `${fullName} (${filename}) already has ${remoteWorkouts} workout(s), while this device has 0. Overwrite GitHub backup anyway?`
+          ),
+      });
+      if (res.status === 'cancelled') return;
+      if (tab === 'settings') render();
+      toast(res.status === 'unchanged' ? 'GitHub backup already up to date' : `Backed up to ${res.repo}`);
+    } catch (err) {
+      console.error(err);
+      toast(`Backup failed: ${err.message}`);
+    }
   },
-  'storage-open': async () => {
+  'github-restore': async () => {
     try {
-      await store.openFile();
-      const loaded = await store.load();
-      if (loaded) data = normalize(loaded);
-      else await store.save(data); // empty file: initialize with current data
-      closeModal();
-      hideBanner();
-      toast(`Loaded ${store.fileName}`);
+      const { data: parsed, repo, filename } = await store.fetchRestore();
+      const count = parsed.workouts.length;
+      if (
+        !confirm(
+          `Replace current state with ${count} workout${count === 1 ? '' : 's'} from ${repo} (${filename})?`
+        )
+      ) {
+        return;
+      }
+      data = normalize(parsed);
+      pendingType = null;
+      pendingBodyWeight = null;
+      timer.stop();
+      store.applyRestored(data);
       render();
-    } catch (err) { storageError(err); }
-  },
-  'storage-reconnect': async () => {
-    try {
-      await store.reconnect();
-      const loaded = await store.load();
-      data = normalize(loaded ?? store.loadCache());
-      closeModal();
-      hideBanner();
-      render();
-    } catch (err) { storageError(err); }
-  },
-  // Reconnect after a failed write: push the cached (latest) data to the file.
-  'storage-resave': async () => {
-    try {
-      await store.reconnect();
-      await store.save(data);
-      hideBanner();
-      toast('Data file reconnected');
-      render();
-    } catch (err) { storageError(err); }
-  },
-  'storage-local': async () => {
-    await store.useBrowserStorage();
-    await store.save(data);
-    closeModal();
-    hideBanner();
-    render();
+      toast(`Restored ${count} workout${count === 1 ? '' : 's'} from GitHub`);
+    } catch (err) {
+      console.error(err);
+      toast(`Restore failed: ${err.message}`);
+    }
   },
 
   // ---- import / export ----
@@ -905,7 +927,7 @@ const actions = {
         if (!confirm(`Replace current data with ${parsed.workouts.length} workout(s) from ${file.name}?`)) return;
         data = normalize(parsed);
         timer.stop();
-        await persist();
+        persist();
         render();
         toast('Data imported');
       } catch (err) {
@@ -934,6 +956,11 @@ document.addEventListener('click', (e) => {
 });
 
 view.addEventListener('input', (e) => {
+  const ghKey = e.target.dataset.github;
+  if (ghKey) {
+    store.setGitHubConfig({ [ghKey]: e.target.value });
+    return;
+  }
   if (e.target.id !== 'body-weight-input') return;
   const bw = parseBodyWeight(e.target.value);
   const w = currentWorkout();
@@ -946,6 +973,14 @@ view.addEventListener('input', (e) => {
 });
 
 view.addEventListener('change', (e) => {
+  const ghKey = e.target.dataset.github;
+  if (ghKey) {
+    store.setGitHubConfig({ [ghKey]: e.target.value });
+    store.finalizeGitHubDefaults();
+    if (ghKey === 'repo' && !e.target.value.trim()) e.target.value = store.github.repo;
+    if (ghKey === 'filename' && !e.target.value.trim()) e.target.value = store.github.filename;
+    return;
+  }
   const key = e.target.dataset.setting;
   if (!key) return;
   if (e.target.type === 'checkbox') data.settings[key] = e.target.checked;
@@ -954,8 +989,6 @@ view.addEventListener('change', (e) => {
 });
 
 $('#storage-indicator').addEventListener('click', () => {
-  if (store.status === 'needs-permission') return storageModal('reconnect');
-  if (!store.mode) return storageModal('setup');
   tab = 'settings';
   render();
 });
@@ -988,29 +1021,16 @@ document.addEventListener('visibilitychange', () => {
 // ============================================================
 // Boot
 // ============================================================
-async function boot() {
+function boot() {
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js').catch((err) => console.warn('SW registration failed', err));
   }
 
-  await store.init();
-
-  if (store.status === 'ok') {
-    try {
-      const loaded = await store.load();
-      data = normalize(loaded ?? store.loadCache());
-      if (!loaded) persist();
-    } catch (err) {
-      console.error(err);
-      data = normalize(store.loadCache());
-      showBanner(`Couldn't read data file (${err.message}). Showing cached data.`);
-    }
-    render();
-  } else {
-    data = normalize(store.loadCache());
-    render();
-    storageModal(store.status === 'needs-permission' ? 'reconnect' : 'setup');
-  }
+  store.init();
+  const loaded = store.load();
+  data = normalize(loaded);
+  if (!loaded) store.save(data, { sync: false });
+  render();
 
   timer.restore();
 }

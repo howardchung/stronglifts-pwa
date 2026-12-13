@@ -7,9 +7,8 @@
 //
 // Env equivalents: HTTPS=1, PORT, HOST, SSL_CERT, SSL_KEY.
 //
-// Service workers, notifications and the File System Access API need a secure
-// context: http://localhost works on the same machine, anything else (e.g. a
-// phone on your LAN) needs HTTPS.
+// Service workers and notifications need a secure context: http://localhost
+// works on the same machine, anything else (e.g. a phone on your LAN) needs HTTPS.
 const http = require('http');
 const https = require('https');
 const fs = require('fs');

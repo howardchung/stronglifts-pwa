@@ -1,5 +1,5 @@
 // Service worker: offline app shell + persistent rest-timer notification.
-const CACHE = 'sl55-v3';
+const CACHE = 'sl55-v4';
 const ASSETS = [
   './',
   'index.html',

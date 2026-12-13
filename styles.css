@@ -83,6 +83,7 @@ body.timer-on main { padding-bottom: calc(var(--tabs-h) + var(--timer-h) + var(-
 .hint { color: var(--muted); font-size: .8rem; text-align: center; margin: 4px 0 12px; }
 .empty { color: var(--muted); text-align: center; padding: 40px 16px; }
 .error { color: var(--fail); }
+.ok-text { color: var(--ok); }
 p { margin: 6px 0; }
 
 .btn {
@@ -93,6 +94,7 @@ p { margin: 6px 0; }
   transition: transform .08s, background .15s;
 }
 .btn:active { transform: scale(.97); }
+.btn:disabled { opacity: .45; cursor: not-allowed; transform: none; }
 .btn.block { width: 100%; margin-top: 10px; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 .btn.ghost { background: transparent; }
@@ -211,11 +213,12 @@ p { margin: 6px 0; }
 }
 .tpl-ctl { display: flex; }
 .field { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; font-size: .875rem; color: var(--muted); }
-.field input[type=number], .field input:not([type]) {
+.field input:not([type=checkbox]) {
   font: inherit; font-size: 1rem; color: var(--text);
   background: var(--card2); border: 1px solid var(--line); border-radius: 10px;
   padding: 12px; min-height: 48px; width: 100%;
 }
+.backup-actions { margin-top: 12px; }
 .field input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 .field.toggle { flex-direction: row; align-items: center; justify-content: space-between; gap: 16px; color: var(--text); }
 .field.toggle input { width: 24px; height: 24px; accent-color: var(--accent); flex: none; }
