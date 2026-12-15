@@ -7,16 +7,36 @@ import { RestTimer, fmt } from './timer.js';
 const uid = () =>
   crypto.randomUUID?.() ?? Math.random().toString(36).slice(2) + Date.now().toString(36);
 
+const DEFAULT_DISTANCE = 0.5;
+const DEFAULT_INCLINE = 0;
+const DEFAULT_SPEED = 3;
+
+const isCardio = (ex) => ex?.kind === 'cardio';
+
 const tplEx = (name, sets, reps, increment, startWeight) => ({
   id: uid(), name, sets, reps, increment, startWeight,
+});
+
+const tplCardio = (name, distance = DEFAULT_DISTANCE, incline = DEFAULT_INCLINE, speed = DEFAULT_SPEED) => ({
+  id: uid(), name, kind: 'cardio', distance, incline, speed,
 });
 
 const defaultData = () => ({
   version: 1,
   settings: { restSeconds: 90, onlyIncreaseOnSuccess: true, barWeight: 45 },
   templates: {
-    A: [tplEx('Squat', 5, 5, 5, 45), tplEx('Bench Press', 5, 5, 5, 45), tplEx('Barbell Row', 5, 5, 5, 65)],
-    B: [tplEx('Squat', 5, 5, 5, 45), tplEx('Overhead Press', 5, 5, 5, 45), tplEx('Deadlift', 1, 5, 5, 95)],
+    A: [
+      tplEx('Squat', 5, 5, 5, 45),
+      tplEx('Bench Press', 5, 5, 5, 45),
+      tplEx('Barbell Row', 5, 5, 5, 65),
+      tplCardio('Treadmill', DEFAULT_DISTANCE, DEFAULT_INCLINE, DEFAULT_SPEED),
+    ],
+    B: [
+      tplEx('Squat', 5, 5, 5, 45),
+      tplEx('Overhead Press', 5, 5, 5, 45),
+      tplEx('Deadlift', 1, 5, 5, 95),
+      tplCardio('Treadmill', DEFAULT_DISTANCE, DEFAULT_INCLINE, DEFAULT_SPEED),
+    ],
   },
   overrides: {}, // exerciseKey -> weight to use for the next workout
   workouts: [],  // { id, date, type, startedAt, finishedAt, bodyWeight, exercises: [...] }
@@ -29,6 +49,29 @@ function parseBodyWeight(val) {
   return Number.isFinite(n) && n > 0 ? round(n) : null;
 }
 
+function normalizeTemplateEx(t) {
+  if (!isCardio(t)) return t;
+  return {
+    ...t,
+    kind: 'cardio',
+    distance: Math.max(0, round(num(t.distance, DEFAULT_DISTANCE))),
+    incline: Math.max(0, round(num(t.incline, DEFAULT_INCLINE))),
+    speed: Math.max(0, round(num(t.speed, DEFAULT_SPEED))),
+  };
+}
+
+function normalizeWorkoutEx(e) {
+  if (!isCardio(e)) return e;
+  return {
+    ...e,
+    kind: 'cardio',
+    distance: Math.max(0, round(num(e.distance, DEFAULT_DISTANCE))),
+    incline: Math.max(0, round(num(e.incline, DEFAULT_INCLINE))),
+    speed: Math.max(0, round(num(e.speed, DEFAULT_SPEED))),
+    done: Boolean(e.done),
+  };
+}
+
 function normalize(d) {
   const def = defaultData();
   if (!d || typeof d !== 'object') return def;
@@ -36,14 +79,15 @@ function normalize(d) {
     version: 1,
     settings: { ...def.settings, ...(d.settings || {}) },
     templates: {
-      A: Array.isArray(d.templates?.A) ? d.templates.A : def.templates.A,
-      B: Array.isArray(d.templates?.B) ? d.templates.B : def.templates.B,
+      A: Array.isArray(d.templates?.A) ? d.templates.A.map(normalizeTemplateEx) : def.templates.A,
+      B: Array.isArray(d.templates?.B) ? d.templates.B.map(normalizeTemplateEx) : def.templates.B,
     },
     overrides: d.overrides && typeof d.overrides === 'object' ? d.overrides : {},
     workouts: Array.isArray(d.workouts)
       ? d.workouts.map((w) => ({
           ...w,
           bodyWeight: parseBodyWeight(w?.bodyWeight),
+          exercises: Array.isArray(w?.exercises) ? w.exercises.map(normalizeWorkoutEx) : [],
         }))
       : [],
   };
@@ -121,12 +165,13 @@ function lastBodyWeight(excludeId = null) {
   return null;
 }
 
-const isSuccess = (ex) => ex.results.every((r) => r !== null && r >= ex.reps);
+const isSuccess = (ex) =>
+  isCardio(ex) ? Boolean(ex.done) : ex.results.every((r) => r !== null && r >= ex.reps);
 
 /** Weight suggested by history alone (ignores manual overrides). */
 function historyWeight(t) {
   const last = lastPerformance(t.name);
-  if (!last) return t.startWeight;
+  if (!last || isCardio(last)) return t.startWeight;
   const inc = num(t.increment, 5);
   return isSuccess(last) || !data.settings.onlyIncreaseOnSuccess ? round(last.weight + inc) : last.weight;
 }
@@ -155,6 +200,16 @@ function startWorkout(type) {
   const bw = bwInput ? parseBodyWeight(bwInput.value) : pendingBodyWeight;
   const consumed = {};
   const exercises = data.templates[type].map((t) => {
+    if (isCardio(t)) {
+      return {
+        name: t.name,
+        kind: 'cardio',
+        distance: Math.max(0, round(num(t.distance, DEFAULT_DISTANCE))),
+        incline: Math.max(0, round(num(t.incline, DEFAULT_INCLINE))),
+        speed: Math.max(0, round(num(t.speed, DEFAULT_SPEED))),
+        done: false,
+      };
+    }
     const k = keyOf(t.name);
     if (data.overrides[k] != null) consumed[k] = data.overrides[k];
     return {
@@ -185,11 +240,18 @@ function startWorkout(type) {
 
 function nextPendingSet(w) {
   for (const ex of w.exercises) {
+    if (isCardio(ex)) {
+      if (!ex.done) return `Next: ${ex.name} — ${ex.distance} mi @ ${ex.speed} mph`;
+      continue;
+    }
     const j = ex.results.findIndex((r) => r === null);
     if (j !== -1) return `Next: ${ex.name} — set ${j + 1}/${ex.sets} @ ${ex.weight} lb`;
   }
   return '';
 }
+
+const isWorkoutComplete = (w) =>
+  w.exercises.every((e) => (isCardio(e) ? Boolean(e.done) : e.results.every((x) => x !== null)));
 
 function ensureSetUncovered(exIdx, setIdx) {
   const bar = $('#timer');
@@ -214,12 +276,22 @@ function tapSet(exIdx, setIdx) {
   persist();
 
   if (next !== null) {
-    const allDone = w.exercises.every((e) => e.results.every((x) => x !== null));
-    if (allDone) timer.stop();
+    if (isWorkoutComplete(w)) timer.stop();
     else timer.start(num(data.settings.restSeconds, 90), nextPendingSet(w));
   }
   render();
   ensureSetUncovered(exIdx, setIdx);
+}
+
+function toggleCardio(exIdx) {
+  const w = currentWorkout();
+  if (!w) return;
+  const ex = w.exercises[exIdx];
+  if (!ex || !isCardio(ex)) return;
+  ex.done = !ex.done;
+  persist();
+  if (ex.done && isWorkoutComplete(w)) timer.stop();
+  render();
 }
 
 function finishWorkout() {
@@ -227,8 +299,11 @@ function finishWorkout() {
   if (!w) return;
   const bwInput = $('#body-weight-input');
   if (bwInput) w.bodyWeight = parseBodyWeight(bwInput.value);
-  const missing = w.exercises.reduce((n, e) => n + e.results.filter((r) => r === null).length, 0);
-  if (missing && !confirm(`${missing} set(s) not logged. Finish anyway? Unlogged sets count as missed.`)) return;
+  const missing = w.exercises.reduce(
+    (n, e) => n + (isCardio(e) ? (e.done ? 0 : 1) : e.results.filter((r) => r === null).length),
+    0
+  );
+  if (missing && !confirm(`${missing} set(s)/exercise(s) not logged. Finish anyway? Unlogged items count as missed.`)) return;
   w.finishedAt = new Date().toISOString();
   delete w.consumedOverrides;
   timer.stop();
@@ -285,12 +360,18 @@ function renderToday() {
 
   const rows = exs
     .map((t) => {
+      if (isCardio(t)) {
+        const dist = num(t.distance, DEFAULT_DISTANCE);
+        const inc = num(t.incline, DEFAULT_INCLINE);
+        const spd = num(t.speed, DEFAULT_SPEED);
+        return `<li><span>${esc(t.name)}</span><span class="muted">${dist} mi</span><span class="w">${spd} mph · ${inc}%</span></li>`;
+      }
       const wgt = nextWeight(t);
       const last = lastPerformance(t.name);
       let hint = '';
       if (data.overrides[keyOf(t.name)] != null) hint = '<span class="tag">custom</span>';
-      else if (last && wgt > last.weight) hint = `<span class="tag up">+${round(wgt - last.weight)}</span>`;
-      else if (last && wgt === last.weight) hint = '<span class="tag">repeat</span>';
+      else if (last && !isCardio(last) && wgt > last.weight) hint = `<span class="tag up">+${round(wgt - last.weight)}</span>`;
+      else if (last && !isCardio(last) && wgt === last.weight) hint = '<span class="tag">repeat</span>';
       return `<li><span>${esc(t.name)}</span><span class="muted">${t.sets}×${t.reps}</span><span class="w">${wgt} lb ${hint}</span></li>`;
     })
     .join('');
@@ -326,12 +407,48 @@ function renderToday() {
 }
 
 function renderWorkout(w) {
-  const total = w.exercises.reduce((n, e) => n + e.sets, 0);
-  const done = w.exercises.reduce((n, e) => n + e.results.filter((r) => r !== null).length, 0);
+  const total = w.exercises.reduce((n, e) => n + (isCardio(e) ? 1 : e.sets), 0);
+  const done = w.exercises.reduce(
+    (n, e) => n + (isCardio(e) ? (e.done ? 1 : 0) : e.results.filter((r) => r !== null).length),
+    0
+  );
+  const hasCardio = w.exercises.some(isCardio);
   const lastBw = lastBodyWeight(w.id);
   const exHtml = w.exercises
-    .map(
-      (ex, i) => `
+    .map((ex, i) => {
+      if (isCardio(ex)) {
+        return `
+      <section class="card exercise cardio-exercise">
+        <div class="row between">
+          <h3>${esc(ex.name)}</h3>
+          <button class="set cardio-done ${ex.done ? 'done' : 'pending'}" data-action="cardio-toggle" data-ex="${i}" aria-label="Mark ${esc(ex.name)} ${ex.done ? 'not done' : 'done'}">✓</button>
+        </div>
+        <div class="cardio-fields">
+          <label class="cardio-field">
+            <span class="muted small">Distance</span>
+            <div class="cardio-input-wrap">
+              <input type="number" inputmode="decimal" min="0" step="0.1" data-cardio="distance" data-ex="${i}" value="${ex.distance}" aria-label="Distance in miles">
+              <span class="muted small">mi</span>
+            </div>
+          </label>
+          <label class="cardio-field">
+            <span class="muted small">Incline</span>
+            <div class="cardio-input-wrap">
+              <input type="number" inputmode="decimal" min="0" max="50" step="0.5" data-cardio="incline" data-ex="${i}" value="${ex.incline}" aria-label="Incline percent">
+              <span class="muted small">%</span>
+            </div>
+          </label>
+          <label class="cardio-field">
+            <span class="muted small">Speed</span>
+            <div class="cardio-input-wrap">
+              <input type="number" inputmode="decimal" min="0" max="30" step="0.1" data-cardio="speed" data-ex="${i}" value="${ex.speed}" aria-label="Speed in mph">
+              <span class="muted small">mph</span>
+            </div>
+          </label>
+        </div>
+      </section>`;
+      }
+      return `
       <section class="card exercise">
         <div class="row between">
           <h3>${esc(ex.name)}</h3>
@@ -346,8 +463,8 @@ function renderWorkout(w) {
             })
             .join('')}
         </div>
-      </section>`
-    )
+      </section>`;
+    })
     .join('');
 
   return `
@@ -356,7 +473,7 @@ function renderWorkout(w) {
         <h2>Workout ${w.type}</h2>
         <p class="muted small">${formatDate(w.date)}${w.date !== todayStr() ? ' · unfinished from a previous day' : ''}</p>
       </div>
-      <span class="pill">${done}/${total} sets</span>
+      <span class="pill">${done}/${total} ${hasCardio ? 'done' : 'sets'}</span>
     </section>
     <section class="card bw-card row between">
       <div>
@@ -458,13 +575,23 @@ function renderHistory() {
         </div>
         <ul>
           ${w.exercises
-            .map(
-              (e) => `<li>
+            .map((e) => {
+              if (isCardio(e)) {
+                const dist = num(e.distance, DEFAULT_DISTANCE);
+                const inc = num(e.incline, DEFAULT_INCLINE);
+                const spd = num(e.speed, DEFAULT_SPEED);
+                return `<li class="hist-cardio">
+                  <span>${esc(e.name)}</span>
+                  <span class="muted">${dist} mi · ${spd} mph · ${inc}%</span>
+                  <span class="reps ${w.finishedAt ? (isSuccess(e) ? 'ok' : 'miss') : ''}">${e.done ? '✓' : '–'}</span>
+                </li>`;
+              }
+              return `<li>
                 <span>${esc(e.name)}</span>
                 <span class="muted">${e.weight} lb</span>
                 <span class="reps ${w.finishedAt ? (isSuccess(e) ? 'ok' : 'miss') : ''}">${e.results.map((r) => (r === null ? '–' : r)).join(' ')}</span>
-              </li>`
-            )
+              </li>`;
+            })
             .join('')}
         </ul>
       </article>`
@@ -479,19 +606,22 @@ function renderTemplate(type) {
       <h2>Workout ${type}</h2>
       <ul class="tpl">
         ${list
-          .map(
-            (t, i) => `<li>
+          .map((t, i) => {
+            const summary = isCardio(t)
+              ? `${num(t.distance, DEFAULT_DISTANCE)} mi · ${num(t.speed, DEFAULT_SPEED)} mph · ${num(t.incline, DEFAULT_INCLINE)}% incline`
+              : `${t.sets}×${t.reps} · next ${nextWeight(t)} lb · +${num(t.increment, 5)}/workout`;
+            return `<li>
               <button class="tpl-main" data-action="tpl-edit" data-type="${type}" data-idx="${i}">
                 <b>${esc(t.name)}</b>
-                <span class="muted small">${t.sets}×${t.reps} · next ${nextWeight(t)} lb · +${num(t.increment, 5)}/workout</span>
+                <span class="muted small">${summary}</span>
               </button>
               <div class="tpl-ctl">
                 <button class="icon-btn" data-action="tpl-move" data-type="${type}" data-idx="${i}" data-dir="-1" ${i === 0 ? 'disabled' : ''} aria-label="Move up">▲</button>
                 <button class="icon-btn" data-action="tpl-move" data-type="${type}" data-idx="${i}" data-dir="1" ${i === list.length - 1 ? 'disabled' : ''} aria-label="Move down">▼</button>
                 <button class="icon-btn" data-action="tpl-del" data-type="${type}" data-idx="${i}" aria-label="Remove">✕</button>
               </div>
-            </li>`
-          )
+            </li>`;
+          })
           .join('') || '<li class="muted small">No exercises</li>'}
       </ul>
       <button class="btn ghost block" data-action="tpl-add" data-type="${type}">+ Add exercise</button>
@@ -779,47 +909,98 @@ function bodyWeightModal(workoutId) {
 
 function templateModal(type, idx) {
   const editing = idx != null;
-  const t = editing ? data.templates[type][idx] : { name: '', sets: 5, reps: 5, increment: 5, startWeight: 45 };
+  const t = editing
+    ? data.templates[type][idx]
+    : { name: '', sets: 5, reps: 5, increment: 5, startWeight: 45, distance: DEFAULT_DISTANCE, incline: DEFAULT_INCLINE, speed: DEFAULT_SPEED };
+  let kind = editing && isCardio(t) ? 'cardio' : 'strength';
   const allNames = [...new Set([...data.templates.A, ...data.templates.B].map((x) => x.name))];
+  const initWeight = editing && !isCardio(t) ? nextWeight(t) : (t.startWeight ?? 45);
   openModal(`
     <form class="sheet" id="tpl-form">
       <h2>${editing ? 'Edit' : 'Add'} exercise · Workout ${type}</h2>
+      <div class="field">
+        <span>Type</span>
+        <div class="seg seg-full" role="group" aria-label="Exercise type">
+          <button type="button" class="${kind === 'strength' ? 'on' : ''}" data-tpl-kind="strength">Strength</button>
+          <button type="button" class="${kind === 'cardio' ? 'on' : ''}" data-tpl-kind="cardio">Cardio</button>
+        </div>
+      </div>
       <label class="field"><span>Name</span>
-        <input name="name" required maxlength="40" list="ex-names" value="${esc(t.name)}" placeholder="e.g. Chin-ups"></label>
+        <input name="name" required maxlength="40" list="ex-names" value="${esc(t.name)}" placeholder="${kind === 'cardio' ? 'e.g. Treadmill' : 'e.g. Chin-ups'}"></label>
       <datalist id="ex-names">${allNames.map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
-      <div class="grid2">
-        <label class="field"><span>Sets</span><input name="sets" type="number" inputmode="numeric" min="1" max="20" required value="${t.sets}"></label>
-        <label class="field"><span>Reps</span><input name="reps" type="number" inputmode="numeric" min="1" max="50" required value="${t.reps}"></label>
-        <label class="field"><span>Next weight (lb)</span><input name="weight" type="number" inputmode="decimal" step="any" min="0" required value="${editing ? nextWeight(t) : t.startWeight}"></label>
+      <div class="grid2" id="tpl-strength-fields" ${kind === 'cardio' ? 'hidden' : ''}>
+        <label class="field"><span>Sets</span><input name="sets" type="number" inputmode="numeric" min="1" max="20" required value="${t.sets ?? 5}"></label>
+        <label class="field"><span>Reps</span><input name="reps" type="number" inputmode="numeric" min="1" max="50" required value="${t.reps ?? 5}"></label>
+        <label class="field"><span>Next weight (lb)</span><input name="weight" type="number" inputmode="decimal" step="any" min="0" required value="${initWeight}"></label>
         <label class="field"><span>Increase / workout</span><input name="increment" type="number" inputmode="decimal" step="any" min="0" required value="${num(t.increment, 5)}"></label>
+      </div>
+      <div class="grid3" id="tpl-cardio-fields" ${kind === 'strength' ? 'hidden' : ''}>
+        <label class="field"><span>Distance (mi)</span><input name="distance" type="number" inputmode="decimal" step="any" min="0" required value="${num(t.distance, DEFAULT_DISTANCE)}"></label>
+        <label class="field"><span>Incline (%)</span><input name="incline" type="number" inputmode="decimal" step="any" min="0" max="50" required value="${num(t.incline, DEFAULT_INCLINE)}"></label>
+        <label class="field"><span>Speed (mph)</span><input name="speed" type="number" inputmode="decimal" step="any" min="0" max="30" required value="${num(t.speed, DEFAULT_SPEED)}"></label>
       </div>
       <div class="row gap">
         <button type="button" class="btn ghost grow" data-action="modal-close">Cancel</button>
         <button type="submit" class="btn primary grow">Save</button>
       </div>
     </form>`);
+  const strengthBox = $('#tpl-strength-fields');
+  const cardioBox = $('#tpl-cardio-fields');
+  const nameInput = modal.querySelector('input[name="name"]');
+  const syncKind = () => {
+    const cardio = kind === 'cardio';
+    strengthBox.hidden = cardio;
+    cardioBox.hidden = !cardio;
+    strengthBox.querySelectorAll('input').forEach((i) => (i.disabled = cardio));
+    cardioBox.querySelectorAll('input').forEach((i) => (i.disabled = !cardio));
+    nameInput.placeholder = cardio ? 'e.g. Treadmill' : 'e.g. Chin-ups';
+    modal.querySelectorAll('[data-tpl-kind]').forEach((b) =>
+      b.classList.toggle('on', b.dataset.tplKind === kind)
+    );
+  };
+  syncKind();
+  modal.querySelectorAll('[data-tpl-kind]').forEach((b) =>
+    b.addEventListener('click', () => {
+      kind = b.dataset.tplKind;
+      syncKind();
+    })
+  );
   $('#tpl-form').onsubmit = (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
     const name = String(f.get('name')).trim();
     if (!name) return;
-    const next = {
-      ...(editing ? t : { id: uid() }),
-      name,
-      sets: Math.max(1, Math.round(num(f.get('sets'), 5))),
-      reps: Math.max(1, Math.round(num(f.get('reps'), 5))),
-      increment: Math.max(0, num(f.get('increment'), 5)),
-    };
-    const weight = Math.max(0, round(num(f.get('weight'), 45)));
-    const k = keyOf(name);
-    if (editing && keyOf(t.name) !== k) delete data.overrides[keyOf(t.name)];
-    if (!lastPerformance(name)) {
-      next.startWeight = weight;
-      delete data.overrides[k];
+    let next;
+    if (kind === 'cardio') {
+      next = {
+        id: editing ? t.id : uid(),
+        name,
+        kind: 'cardio',
+        distance: Math.max(0, round(num(f.get('distance'), DEFAULT_DISTANCE))),
+        incline: Math.max(0, round(num(f.get('incline'), DEFAULT_INCLINE))),
+        speed: Math.max(0, round(num(f.get('speed'), DEFAULT_SPEED))),
+      };
+      if (editing && !isCardio(t)) delete data.overrides[keyOf(t.name)];
     } else {
-      next.startWeight = next.startWeight ?? weight;
-      if (weight === historyWeight(next)) delete data.overrides[k];
-      else data.overrides[k] = weight;
+      next = {
+        id: editing ? t.id : uid(),
+        name,
+        sets: Math.max(1, Math.round(num(f.get('sets'), 5))),
+        reps: Math.max(1, Math.round(num(f.get('reps'), 5))),
+        increment: Math.max(0, num(f.get('increment'), 5)),
+      };
+      const weight = Math.max(0, round(num(f.get('weight'), 45)));
+      const k = keyOf(name);
+      if (editing && keyOf(t.name) !== k) delete data.overrides[keyOf(t.name)];
+      const last = lastPerformance(name);
+      if (!last || isCardio(last)) {
+        next.startWeight = weight;
+        delete data.overrides[k];
+      } else {
+        next.startWeight = t.startWeight ?? weight;
+        if (weight === historyWeight(next)) delete data.overrides[k];
+        else data.overrides[k] = weight;
+      }
     }
     if (editing) data.templates[type][idx] = next;
     else data.templates[type].push(next);
@@ -843,6 +1024,7 @@ const actions = {
   'pick-type': (el) => { pendingType = el.dataset.type; render(); },
   'start-workout': (el) => { ensureNotificationPermission(); startWorkout(el.dataset.type); },
   'set-tap': (el) => tapSet(+el.dataset.ex, +el.dataset.set),
+  'cardio-toggle': (el) => toggleCardio(+el.dataset.ex),
   'edit-weight': (el) => weightModal(+el.dataset.ex),
   'edit-body-weight': (el) => bodyWeightModal(el.dataset.id),
   'finish-workout': finishWorkout,
@@ -978,6 +1160,19 @@ view.addEventListener('input', (e) => {
     store.setGitHubConfig({ [ghKey]: e.target.value });
     return;
   }
+  const cardioField = e.target.dataset.cardio;
+  if (cardioField) {
+    const w = currentWorkout();
+    const ex = w?.exercises[+e.target.dataset.ex];
+    if (ex && isCardio(ex)) {
+      const val = parseFloat(e.target.value);
+      if (Number.isFinite(val) && val >= 0) {
+        ex[cardioField] = round(val);
+        persist();
+      }
+    }
+    return;
+  }
   if (e.target.id !== 'body-weight-input') return;
   const bw = parseBodyWeight(e.target.value);
   const w = currentWorkout();
@@ -996,6 +1191,20 @@ view.addEventListener('change', (e) => {
     store.finalizeGitHubDefaults();
     if (ghKey === 'repo' && !e.target.value.trim()) e.target.value = store.github.repo;
     if (ghKey === 'filename' && !e.target.value.trim()) e.target.value = store.github.filename;
+    return;
+  }
+  const cardioField = e.target.dataset.cardio;
+  if (cardioField) {
+    const w = currentWorkout();
+    const ex = w?.exercises[+e.target.dataset.ex];
+    if (ex && isCardio(ex)) {
+      const defaults = { distance: DEFAULT_DISTANCE, incline: DEFAULT_INCLINE, speed: DEFAULT_SPEED };
+      const val = parseFloat(e.target.value);
+      const nextVal = Number.isFinite(val) && val >= 0 ? round(val) : defaults[cardioField];
+      ex[cardioField] = nextVal;
+      e.target.value = nextVal;
+      persist();
+    }
     return;
   }
   const key = e.target.dataset.setting;
