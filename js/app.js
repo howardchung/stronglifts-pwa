@@ -420,7 +420,10 @@ function renderWorkout(w) {
         return `
       <section class="card exercise cardio-exercise">
         <div class="row between">
-          <h3>${esc(ex.name)}</h3>
+          <div class="row gap ex-title">
+            <h3>${esc(ex.name)}</h3>
+            <button class="icon-btn ex-edit-btn" data-action="workout-ex-edit" data-id="${w.id}" data-ex="${i}" aria-label="Edit ${esc(ex.name)}">✎</button>
+          </div>
           <button class="set cardio-done ${ex.done ? 'done' : 'pending'}" data-action="cardio-toggle" data-ex="${i}" aria-label="Mark ${esc(ex.name)} ${ex.done ? 'not done' : 'done'}">✓</button>
         </div>
         <div class="cardio-fields">
@@ -451,7 +454,10 @@ function renderWorkout(w) {
       return `
       <section class="card exercise">
         <div class="row between">
-          <h3>${esc(ex.name)}</h3>
+          <div class="row gap ex-title">
+            <h3>${esc(ex.name)}</h3>
+            <button class="icon-btn ex-edit-btn" data-action="workout-ex-edit" data-id="${w.id}" data-ex="${i}" aria-label="Edit ${esc(ex.name)}">✎</button>
+          </div>
           <button class="weight-btn" data-action="edit-weight" data-ex="${i}" aria-label="Edit weight">${ex.weight} lb <span aria-hidden="true">✎</span></button>
         </div>
         <p class="muted small">${ex.sets}×${ex.reps} · ${plates(ex.weight)}</p>
@@ -490,6 +496,7 @@ function renderWorkout(w) {
     </section>
     <p class="hint">Tap a set when complete. Tap again to lower reps if you missed.</p>
     ${exHtml}
+    <button class="btn ghost block" data-action="workout-ex-add" data-id="${w.id}">+ Add exercise</button>
     <div class="actions">
       <button class="btn primary block" data-action="finish-workout">Finish Workout</button>
       <button class="btn ghost danger block" data-action="discard-workout">Discard</button>
@@ -570,6 +577,7 @@ function renderHistory() {
           <div class="row gap"><span class="badge">${w.type}</span><b>${formatDate(w.date)}</b>${w.finishedAt ? '' : '<span class="tag">in progress</span>'}</div>
           <div class="row gap">
             <button class="bw-chip" data-action="edit-body-weight" data-id="${w.id}" aria-label="Edit body weight">${w.bodyWeight != null ? `⚖️ ${w.bodyWeight} lb` : '+ Body wt'} <span aria-hidden="true">✎</span></button>
+            <button class="icon-btn" data-action="edit-workout" data-id="${w.id}" aria-label="Edit workout">✎</button>
             <button class="icon-btn" data-action="delete-workout" data-id="${w.id}" aria-label="Delete workout">🗑</button>
           </div>
         </div>
@@ -907,6 +915,245 @@ function bodyWeightModal(workoutId) {
   };
 }
 
+const allExerciseNames = () => [
+  ...new Set([
+    ...data.templates.A.map((x) => x.name),
+    ...data.templates.B.map((x) => x.name),
+    ...data.workouts.flatMap((w) => w.exercises.map((e) => e.name)),
+  ]),
+];
+
+function workoutEditModal(workoutId) {
+  const w = data.workouts.find((x) => x.id === workoutId);
+  if (!w) return;
+  const rows = w.exercises
+    .map((ex, i) => {
+      const summary = isCardio(ex)
+        ? `${num(ex.distance, DEFAULT_DISTANCE)} mi · ${num(ex.speed, DEFAULT_SPEED)} mph · ${num(ex.incline, DEFAULT_INCLINE)}% · ${ex.done ? 'done' : 'not done'}`
+        : `${ex.sets}×${ex.reps} · ${ex.weight} lb · ${ex.results.map((r) => (r === null ? '–' : r)).join(' ')}`;
+      return `<li>
+        <button type="button" class="tpl-main" data-we-edit="${i}">
+          <b>${esc(ex.name)}</b>
+          <span class="muted small">${summary}</span>
+        </button>
+        <div class="tpl-ctl">
+          <button type="button" class="icon-btn" data-we-move="${i}" data-dir="-1" ${i === 0 ? 'disabled' : ''} aria-label="Move up">▲</button>
+          <button type="button" class="icon-btn" data-we-move="${i}" data-dir="1" ${i === w.exercises.length - 1 ? 'disabled' : ''} aria-label="Move down">▼</button>
+          <button type="button" class="icon-btn" data-we-del="${i}" aria-label="Remove ${esc(ex.name)}">✕</button>
+        </div>
+      </li>`;
+    })
+    .join('');
+
+  openModal(`
+    <div class="sheet">
+      <h2>Edit Workout ${w.type}</h2>
+      <p class="muted small">${formatDate(w.date)}${w.finishedAt ? '' : ' · in progress'}</p>
+      <ul class="tpl">${rows || '<li class="muted small">No exercises</li>'}</ul>
+      <button type="button" class="btn ghost block" id="we-add">+ Add exercise</button>
+      <button type="button" class="btn primary block" data-action="modal-close">Done</button>
+    </div>`);
+
+  modal.querySelectorAll('[data-we-edit]').forEach((b) =>
+    b.addEventListener('click', () => workoutExModal(workoutId, +b.dataset.weEdit, { returnToList: true }))
+  );
+  modal.querySelectorAll('[data-we-move]').forEach((b) =>
+    b.addEventListener('click', () => {
+      const i = +b.dataset.weMove;
+      const j = i + +b.dataset.dir;
+      if (j < 0 || j >= w.exercises.length) return;
+      [w.exercises[i], w.exercises[j]] = [w.exercises[j], w.exercises[i]];
+      persist();
+      render();
+      workoutEditModal(workoutId);
+    })
+  );
+  modal.querySelectorAll('[data-we-del]').forEach((b) =>
+    b.addEventListener('click', () => {
+      const i = +b.dataset.weDel;
+      const ex = w.exercises[i];
+      if (!ex || !confirm(`Remove ${ex.name} from this workout?`)) return;
+      w.exercises.splice(i, 1);
+      if (!w.finishedAt && isWorkoutComplete(w)) timer.stop();
+      persist();
+      render();
+      workoutEditModal(workoutId);
+    })
+  );
+  $('#we-add').addEventListener('click', () => workoutExModal(workoutId, null, { returnToList: true }));
+}
+
+function workoutExModal(workoutId, exIdx, { returnToList = false } = {}) {
+  const w = data.workouts.find((x) => x.id === workoutId);
+  if (!w) return;
+  const editing = exIdx != null;
+  const ex = editing
+    ? w.exercises[exIdx]
+    : {
+        name: '',
+        sets: 5,
+        reps: 5,
+        increment: 5,
+        weight: 45,
+        results: Array(5).fill(null),
+        distance: DEFAULT_DISTANCE,
+        incline: DEFAULT_INCLINE,
+        speed: DEFAULT_SPEED,
+        done: false,
+      };
+  let kind = editing && isCardio(ex) ? 'cardio' : 'strength';
+  let setValues = !isCardio(ex) && Array.isArray(ex.results) ? [...ex.results] : Array(ex.sets ?? 5).fill(null);
+  const allNames = allExerciseNames();
+  const back = () => (returnToList ? workoutEditModal(workoutId) : closeModal());
+
+  openModal(`
+    <form class="sheet" id="we-ex-form">
+      <h2>${editing ? 'Edit' : 'Add'} exercise · ${formatDate(w.date)}</h2>
+      <div class="field">
+        <span>Type</span>
+        <div class="seg seg-full" role="group" aria-label="Exercise type">
+          <button type="button" class="${kind === 'strength' ? 'on' : ''}" data-we-kind="strength">Strength</button>
+          <button type="button" class="${kind === 'cardio' ? 'on' : ''}" data-we-kind="cardio">Cardio</button>
+        </div>
+      </div>
+      <label class="field"><span>Name</span>
+        <input name="name" required maxlength="40" list="workout-ex-names" value="${esc(ex.name)}" placeholder="${kind === 'cardio' ? 'e.g. Treadmill' : 'e.g. Chin-ups'}"></label>
+      <datalist id="workout-ex-names">${allNames.map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
+      <div id="we-strength-fields" ${kind === 'cardio' ? 'hidden' : ''}>
+        <div class="grid2">
+          <label class="field"><span>Sets</span><input name="sets" type="number" inputmode="numeric" min="1" max="20" required value="${ex.sets ?? 5}"></label>
+          <label class="field"><span>Reps</span><input name="reps" type="number" inputmode="numeric" min="1" max="50" required value="${ex.reps ?? 5}"></label>
+          <label class="field"><span>Weight (lb)</span><input name="weight" type="number" inputmode="decimal" step="any" min="0" required value="${ex.weight ?? 45}"></label>
+          <label class="field"><span>Increase / workout</span><input name="increment" type="number" inputmode="decimal" step="any" min="0" required value="${num(ex.increment, 5)}"></label>
+        </div>
+        <div class="field">
+          <span>Logged reps per set (blank = unlogged)</span>
+          <div class="set-edit-grid" id="we-set-inputs"></div>
+        </div>
+      </div>
+      <div id="we-cardio-fields" ${kind === 'strength' ? 'hidden' : ''}>
+        <div class="grid3">
+          <label class="field"><span>Distance (mi)</span><input name="distance" type="number" inputmode="decimal" step="any" min="0" required value="${num(ex.distance, DEFAULT_DISTANCE)}"></label>
+          <label class="field"><span>Incline (%)</span><input name="incline" type="number" inputmode="decimal" step="any" min="0" max="50" required value="${num(ex.incline, DEFAULT_INCLINE)}"></label>
+          <label class="field"><span>Speed (mph)</span><input name="speed" type="number" inputmode="decimal" step="any" min="0" max="30" required value="${num(ex.speed, DEFAULT_SPEED)}"></label>
+        </div>
+        <label class="field toggle"><span>Completed</span>
+          <input type="checkbox" name="done" ${ex.done ? 'checked' : ''}></label>
+      </div>
+      <div class="row gap">
+        <button type="button" class="btn ghost grow" id="we-cancel">Cancel</button>
+        ${editing ? '<button type="button" class="btn ghost danger" id="we-remove">Remove</button>' : ''}
+        <button type="submit" class="btn primary grow">Save</button>
+      </div>
+    </form>`);
+
+  const strengthBox = $('#we-strength-fields');
+  const cardioBox = $('#we-cardio-fields');
+  const nameInput = modal.querySelector('input[name="name"]');
+  const setsInput = modal.querySelector('input[name="sets"]');
+  const repsInput = modal.querySelector('input[name="reps"]');
+  const setInputsWrap = $('#we-set-inputs');
+
+  const readSetInputs = () => {
+    setInputsWrap.querySelectorAll('input[data-set-idx]').forEach((inp) => {
+      const idx = +inp.dataset.setIdx;
+      const raw = inp.value.trim();
+      setValues[idx] = raw === '' ? null : Math.max(0, Math.round(num(raw, 0)));
+    });
+  };
+
+  const renderSetInputs = () => {
+    const count = Math.min(20, Math.max(1, Math.round(num(setsInput.value, 5))));
+    const target = Math.max(1, Math.round(num(repsInput.value, 5)));
+    while (setValues.length < count) setValues.push(null);
+    if (setValues.length > count) setValues.length = count;
+    setInputsWrap.innerHTML = setValues
+      .map(
+        (v, idx) =>
+          `<input type="number" inputmode="numeric" min="0" max="99" data-set-idx="${idx}" placeholder="${target}" value="${v ?? ''}" aria-label="Set ${idx + 1} reps">`
+      )
+      .join('');
+    setInputsWrap.querySelectorAll('input[data-set-idx]').forEach((inp) =>
+      inp.addEventListener('input', readSetInputs)
+    );
+  };
+
+  const syncKind = () => {
+    const cardio = kind === 'cardio';
+    strengthBox.hidden = cardio;
+    cardioBox.hidden = !cardio;
+    strengthBox.querySelectorAll('input').forEach((i) => (i.disabled = cardio));
+    cardioBox.querySelectorAll('input').forEach((i) => (i.disabled = !cardio));
+    nameInput.placeholder = cardio ? 'e.g. Treadmill' : 'e.g. Chin-ups';
+    modal.querySelectorAll('[data-we-kind]').forEach((b) =>
+      b.classList.toggle('on', b.dataset.weKind === kind)
+    );
+  };
+
+  renderSetInputs();
+  syncKind();
+
+  setsInput.addEventListener('input', () => {
+    readSetInputs();
+    renderSetInputs();
+  });
+  repsInput.addEventListener('input', () => {
+    const target = Math.max(1, Math.round(num(repsInput.value, 5)));
+    setInputsWrap.querySelectorAll('input').forEach((inp) => (inp.placeholder = target));
+  });
+  modal.querySelectorAll('[data-we-kind]').forEach((b) =>
+    b.addEventListener('click', () => {
+      kind = b.dataset.weKind;
+      syncKind();
+    })
+  );
+  $('#we-cancel').addEventListener('click', back);
+  $('#we-remove')?.addEventListener('click', () => {
+    if (!confirm(`Remove ${ex.name} from this workout?`)) return;
+    w.exercises.splice(exIdx, 1);
+    if (!w.finishedAt && isWorkoutComplete(w)) timer.stop();
+    persist();
+    render();
+    back();
+  });
+  $('#we-ex-form').onsubmit = (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    const name = String(f.get('name')).trim();
+    if (!name) return;
+    let next;
+    if (kind === 'cardio') {
+      next = {
+        name,
+        kind: 'cardio',
+        distance: Math.max(0, round(num(f.get('distance'), DEFAULT_DISTANCE))),
+        incline: Math.max(0, round(num(f.get('incline'), DEFAULT_INCLINE))),
+        speed: Math.max(0, round(num(f.get('speed'), DEFAULT_SPEED))),
+        done: Boolean(f.get('done')),
+      };
+    } else {
+      readSetInputs();
+      const sets = Math.min(20, Math.max(1, Math.round(num(f.get('sets'), 5))));
+      const reps = Math.max(1, Math.round(num(f.get('reps'), 5)));
+      const results = Array.from({ length: sets }, (_, i) => (i < setValues.length ? setValues[i] : null));
+      next = {
+        name,
+        sets,
+        reps,
+        increment: Math.max(0, num(f.get('increment'), 5)),
+        weight: Math.max(0, round(num(f.get('weight'), 45))),
+        results,
+      };
+    }
+    if (editing) w.exercises[exIdx] = next;
+    else w.exercises.push(next);
+    if (!w.finishedAt && isWorkoutComplete(w)) timer.stop();
+    persist();
+    render();
+    back();
+  };
+}
+
 function templateModal(type, idx) {
   const editing = idx != null;
   const t = editing
@@ -1027,6 +1274,9 @@ const actions = {
   'cardio-toggle': (el) => toggleCardio(+el.dataset.ex),
   'edit-weight': (el) => weightModal(+el.dataset.ex),
   'edit-body-weight': (el) => bodyWeightModal(el.dataset.id),
+  'edit-workout': (el) => workoutEditModal(el.dataset.id),
+  'workout-ex-add': (el) => workoutExModal(el.dataset.id, null),
+  'workout-ex-edit': (el) => workoutExModal(el.dataset.id, +el.dataset.ex),
   'finish-workout': finishWorkout,
   'discard-workout': discardWorkout,
   'delete-workout': (el) => {

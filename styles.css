@@ -141,6 +141,13 @@ p { margin: 6px 0; }
 
 /* ---------- workout ---------- */
 .exercise h3 { font-size: 1.1rem; }
+.ex-title { min-width: 0; gap: 2px; }
+.ex-title h3 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ex-edit-btn { min-width: 32px; min-height: 32px; font-size: .9rem; }
+.set-edit-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(52px, 1fr)); gap: 8px;
+}
+.set-edit-grid input { text-align: center; padding: 10px 4px; font-weight: 700; }
 .weight-btn {
   border: 1px solid var(--line); background: var(--card2); border-radius: 10px;
   padding: 8px 12px; font-weight: 800; font-size: 1.05rem; white-space: nowrap;
@@ -243,7 +250,7 @@ p { margin: 6px 0; }
 .field.toggle input { width: 24px; height: 24px; accent-color: var(--accent); flex: none; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
 .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0 10px; }
-.grid2[hidden], .grid3[hidden] { display: none; }
+.grid2[hidden], .grid3[hidden], #we-strength-fields[hidden], #we-cardio-fields[hidden] { display: none; }
 
 /* ---------- timer ---------- */
 .timer {
